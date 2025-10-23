@@ -39,6 +39,7 @@
 #include "libavutil/opt.h"
 #include "libavutil/mem.h"
 #include "libavutil/pixdesc.h"
+#include "libavutil/imgutils.h"
 #include "avcodec.h"
 #include "internal.h"
 
@@ -260,8 +261,13 @@ static int cedrus264_encode(AVCodecContext *avctx, AVPacket *pkt,
 	cedrus264Context *c4 = avctx->priv_data;
 	unsigned int size;
 	int result;
+	unsigned int enc_flags = 0;
+	uint8_t *dst_data[4];
 
-	c4->ve_regs = cedrus_ve_get(c4->cedrus, CEDRUS_ENGINE_H264_ENC, 0);
+	if (cedrus_get_ve_version(c4->cedrus) >= 0x1633) {
+		enc_flags = 0xC0; 
+	}
+	c4->ve_regs = cedrus_ve_get(c4->cedrus, CEDRUS_ENGINE_H264_ENC, enc_flags);
 
 	/* Input size */
 	writel(c4->mb_w << 16, c4->ve_regs + VE_ISP_INPUT_STRIDE);
@@ -284,13 +290,12 @@ static int cedrus264_encode(AVCodecContext *avctx, AVPacket *pkt,
 	writel(0x00000104, c4->ve_regs + VE_AVC_MOTION_EST);
 
 	/* Copy data */
-	result = avpicture_layout((const AVPicture *)frame, PIX_FMT_NV12,
-		avctx->width, avctx->height, cedrus_mem_get_pointer(c4->input_buf), c4->frame_size);
- 	if(result < 0){
-		cedrus_ve_put(c4->cedrus);
-		av_log(avctx, AV_LOG_ERROR, "Input buffer too small.\n");
-		return AVERROR(ENOMEM);
-	}
+	dst_data[0] = cedrus_mem_get_pointer(c4->input_buf);
+	dst_data[1] = dst_data[0] + c4->plane_size;
+	dst_data[2] = NULL;
+	dst_data[3] = NULL;
+	av_image_copy(dst_data, (int *)frame->linesize, (const uint8_t **)frame->data,
+                  frame->linesize, AV_PIX_FMT_NV12, avctx->width, avctx->height);
 	cedrus_mem_flush_cache(c4->input_buf);
 
 	/* flush output buffer, otherwise we might read old cached data */
@@ -301,7 +306,7 @@ static int cedrus264_encode(AVCodecContext *avctx, AVPacket *pkt,
 	writel(cedrus_mem_get_phys_addr(c4->output_buf), c4->ve_regs + VE_AVC_VLE_ADDR);
 	writel(cedrus_mem_get_phys_addr(c4->output_buf) + CEDAR_OUTPUT_BUF_SIZE - 1, c4->ve_regs + VE_AVC_VLE_END);
 
-	writel(0x04000000, c4->ve_regs + 0xb8c); // ???
+	writel(0x04000000, c4->ve_regs + 0xb8c); // VE_AVC_VLE_MAX
 	
 	put_start_code(c4->ve_regs);
 	put_aud(c4->ve_regs);
